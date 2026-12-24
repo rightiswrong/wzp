@@ -145,3 +145,74 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber && break
             sleep $((i*10))
           done
+
+  # Runs the app on the oldest supported Android and a recent one. Separate
+  # x86_64 build, because that is what the emulators run.
+  smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 34]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Install Android SDK packages + NDK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;$SDK_PLATFORM" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION" "platform-tools" > /dev/null
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -d "$NDK"
+          {
+            echo "ANDROID_NDK_HOME=$NDK"
+            echo "ANDROID_NDK_ROOT=$NDK"
+            echo "ANDROID_NDK=$NDK"
+            echo "NDK_HOME=$NDK"
+          } >> "$GITHUB_ENV"
+
+      # Port of the Dockerfile's linker shim: tauri-cli may hard-code the
+      # API-24 clang wrapper as linker; API-24 libc.a pulls bionic's static
+      # pthread_create into our cdylib (crash at __init_tcb+4 when dlopen'd).
+      # Redirect the ${abi}24-clang wrappers to their API-26 equivalents.
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-server-x86
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build for the emulator
+        run: |
+          cargo ndk -t x86_64 -P "$ANDROID_MIN_API" -o server-android/app/src/main/jniLibs build --release --locked -p wzp-lan-server --lib
+          cd server-android && gradle --no-daemon assembleDebug
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run on Android API ${{ matrix.api }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          disable-animations: true
+          script: server-android/smoke-test.sh server-android/app/build/outputs/apk/debug/app-debug.apk
