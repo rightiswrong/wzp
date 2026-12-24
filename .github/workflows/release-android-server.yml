@@ -8,7 +8,9 @@ name: Release Android Server
 on:
   push:
     tags: ['v*']
-    branches: [main]
+    branches:
+      - main
+      - feat/lan-server-apk  # TEMP-branch-trigger
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
