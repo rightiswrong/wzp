@@ -8,8 +8,15 @@ description = "WarzonePhone FEC layer — RaptorQ fountain codes with interleavi
 
 [dependencies]
 wzp-proto = { workspace = true }
-raptorq = { workspace = true }
 tracing = { workspace = true }
+
+# raptorq's `std` feature turns on SIMD, whose NEON code does not compile on
+# stable Rust for 32-bit ARM; use the portable code there.
+[target.'cfg(target_arch = "arm")'.dependencies]
+raptorq = { workspace = true }
+
+[target.'cfg(not(target_arch = "arm"))'.dependencies]
+raptorq = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 rand = { workspace = true }

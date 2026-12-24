@@ -40,7 +40,7 @@ quinn = "0.11"
 socket2 = "0.5"
 
 # FEC
-raptorq = "2"
+raptorq = { version = "2", default-features = false }
 
 # Codec
 # opusic-c: high-level safe bindings over libopus 1.5.2 (encoder side).
