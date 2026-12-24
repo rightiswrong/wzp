@@ -27,7 +27,7 @@ listening() { adb shell cat /proc/net/udp /proc/net/udp6 | grep -qi ":1151 "; }
 echo "Android $(adb shell getprop ro.build.version.release)"
 adb install -r "$APK"
 [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -lt 33 ] || adb shell pm grant $P android.permission.POST_NOTIFICATIONS
-adb logcat -c
+adb logcat -c || true
 adb shell am start -W -n $P/.MainActivity
 expect 'text="Stopped"'
 tap "Start server"
