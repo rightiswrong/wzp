@@ -13,6 +13,10 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- Without a MulticastLock Android drops incoming multicast, so mDNS
+         discovery of contacts on the same Wi-Fi would not work. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
     <application>
         <service
             android:name="com.wzp.plugin.TransferService"

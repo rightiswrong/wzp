@@ -112,6 +112,7 @@ pub async fn request_room_ticket(
     )
     .await
     .map_err(|_| FileError::Timeout("relay connect"))??;
+    wzp_transport::relay_pin::check(&conn, relay)?;
     let transport = QuinnTransport::new(conn.clone());
     transport
         .send_signal(&SignalMessage::RoomTicketRequest {
@@ -409,6 +410,7 @@ pub async fn connect_via_relay_with(
     )
     .await
     .map_err(|_| FileError::Timeout("relay connect"))??;
+    wzp_transport::relay_pin::check(&conn, relay)?;
     let transport = Arc::new(QuinnTransport::new(conn.clone()));
 
     if let Some(token) = &opts.auth_token {

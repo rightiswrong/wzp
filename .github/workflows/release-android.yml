@@ -282,7 +282,7 @@ jobs:
             grep -q "Lcom/wzp/plugin/$c;" "$RUNNER_TEMP/classes.txt" || { echo "::error::class com.wzp.plugin.$c missing from APK"; fail=1; }
           done
           for m in com.wzp.plugin.TransferService android.permission.FOREGROUND_SERVICE_DATA_SYNC \
-                   android.permission.POST_NOTIFICATIONS android.intent.action.SEND_MULTIPLE \
+                   android.permission.POST_NOTIFICATIONS android.permission.CHANGE_WIFI_MULTICAST_STATE android.intent.action.SEND_MULTIPLE \
                    android.intent.action.SEND foregroundServiceType ; do
             grep -q -- "$m" "$RUNNER_TEMP/manifest.txt" || { echo "::error::merged manifest lacks $m"; fail=1; }
           done

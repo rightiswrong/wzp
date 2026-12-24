@@ -943,12 +943,22 @@ async fn run_signal_mode(
                     info!(call_id = %call_id, room = %room, relay = %setup_relay, "call setup — connecting to media room");
 
                     // Connect to the media room
-                    let media_relay: SocketAddr = setup_relay.parse().unwrap_or(relay);
+                    // Use the relay we are signalled in to; the advertised
+                    // address is a guess that is wrong behind NAT.
+                    let media_relay: SocketAddr = relay;
                     let media_cfg = wzp_transport::client_config();
                     match wzp_transport::connect(&endpoint, media_relay, &room, media_cfg).await {
                         Ok(media_conn) => {
                             let media_transport =
                                 Arc::new(wzp_transport::QuinnTransport::new(media_conn));
+                            if let Some(ref tok) = token {
+                                let _ = media_transport
+                                    .send_signal(&SignalMessage::AuthToken {
+                                        version: default_signal_version(),
+                                        token: tok.clone(),
+                                    })
+                                    .await;
+                            }
 
                             // Crypto handshake
                             match wzp_client::handshake::perform_handshake(

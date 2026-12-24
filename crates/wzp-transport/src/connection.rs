@@ -9,16 +9,24 @@ use wzp_proto::TransportError;
 /// Create a QUIC endpoint bound to the given address.
 ///
 /// If `server_config` is provided, the endpoint can accept incoming connections.
+///
+/// `[::]` falls back to `0.0.0.0` on hosts without IPv6.
 pub fn create_endpoint(
     bind_addr: SocketAddr,
     server_config: Option<quinn::ServerConfig>,
 ) -> Result<quinn::Endpoint, TransportError> {
-    let endpoint = if let Some(sc) = server_config {
-        quinn::Endpoint::server(sc, bind_addr)?
-    } else {
-        quinn::Endpoint::client(bind_addr)?
+    let open = |addr| match server_config.clone() {
+        Some(sc) => quinn::Endpoint::server(sc, addr),
+        None => quinn::Endpoint::client(addr),
     };
-    Ok(endpoint)
+    match open(bind_addr) {
+        Err(e) if bind_addr.is_ipv6() && bind_addr.ip().is_unspecified() => {
+            let v4 = SocketAddr::new(std::net::Ipv4Addr::UNSPECIFIED.into(), bind_addr.port());
+            tracing::debug!(error = %e, "no IPv6 socket, using IPv4");
+            Ok(open(v4)?)
+        }
+        r => Ok(r?),
+    }
 }
 
 /// Connect to a remote peer using the given client configuration.

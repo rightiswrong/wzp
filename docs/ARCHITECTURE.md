@@ -1,6 +1,6 @@
 # WarzonePhone Architecture
 
-> Custom lossy VoIP protocol built in Rust. E2E encrypted, FEC-protected, adaptive quality, designed for hostile network conditions.
+> Custom lossy VoIP protocol built in Rust. Encrypted in transit (files: end-to-end), FEC-protected, adaptive quality, designed for hostile network conditions.
 
 ## System Overview
 
@@ -247,7 +247,7 @@ graph TB
 1. Each incoming datagram is forwarded to all other participants in the room
 2. The sender is excluded from fan-out (no echo)
 3. If one send fails, the relay continues to the next participant (best-effort)
-4. The relay never decodes or re-encodes audio (preserves E2E encryption)
+4. The relay never decodes or re-encodes audio (it can, however, read relayed call media: see README, Encryption)
 5. With trunking enabled, packets to the same receiver are batched into TrunkFrames (flushed every 5ms)
 6. Relay tracks per-participant quality from QualityReport trailers and broadcasts `QualityDirective` when the room-wide tier degrades (coordinated codec switching)
 

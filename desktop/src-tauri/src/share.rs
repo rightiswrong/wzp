@@ -73,6 +73,9 @@ pub struct Settings {
     pub relay_addr: String,
     /// **Secret** WZP relay access token.
     pub relay_token: Option<String>,
+    /// Certificate fingerprint of the relay, learned on first use. Cleared
+    /// when the relay address changes or a token is entered.
+    pub relay_fingerprint: Option<String>,
     pub iroh_relay: IrohRelay,
     /// Desktop download folder. `None` = OS Downloads folder.
     pub download_dir: Option<PathBuf>,
@@ -89,6 +92,7 @@ impl std::fmt::Debug for Settings {
                 "relay_token",
                 &self.relay_token.as_ref().map(|_| "<redacted>"),
             )
+            .field("relay_fingerprint", &self.relay_fingerprint)
             .field("iroh_relay", &self.iroh_relay)
             .field("download_dir", &self.download_dir)
             .field("auto_accept_verified", &self.auto_accept_verified)
@@ -192,6 +196,9 @@ impl Settings {
         if let Some(a) = u.relay_addr {
             let a = a.trim().to_string();
             validate_relay_addr(&a)?;
+            if a != next.relay_addr {
+                next.relay_fingerprint = None;
+            }
             next.relay_addr = a;
         }
         if u.clear_relay_token {
@@ -201,6 +208,7 @@ impl Settings {
             let t = t.trim().to_string();
             if !t.is_empty() {
                 next.relay_token = Some(t);
+                next.relay_fingerprint = None;
             }
         }
         if let Some(r) = u.iroh_relay {
@@ -226,6 +234,7 @@ impl Settings {
         }
         let restart = next.relay_addr != self.relay_addr
             || next.relay_token != self.relay_token
+            || next.relay_fingerprint != self.relay_fingerprint
             || next.iroh_relay != self.iroh_relay
             || next.download_dir != self.download_dir;
         *self = next;
@@ -371,7 +380,7 @@ impl ShareState {
         let settings_path = base_dir.join(SETTINGS_FILE);
         let settings = Settings::load(&settings_path);
         tracing::info!(?settings, "file-sharing settings loaded");
-        Arc::new(Self {
+        let st = Arc::new(Self {
             app,
             seed,
             alias,
@@ -392,7 +401,20 @@ impl ShareState {
             picked: Mutex::new(HashSet::new()),
             service_running: AtomicBool::new(false),
             service_updated: Mutex::new(Instant::now() - Duration::from_secs(10)),
-        })
+        });
+        // Remember the relay's identity the first time we connect to it.
+        let weak = Arc::downgrade(&st);
+        wzp_transport::relay_pin::on_learn(move |_, fp| {
+            let Some(st) = weak.upgrade() else { return };
+            let mut s = st.settings.lock().unwrap();
+            if s.relay_fingerprint.is_none() {
+                s.relay_fingerprint = Some(fp.to_string());
+                if let Err(e) = s.save(&st.settings_path) {
+                    tracing::warn!("could not save relay identity: {e}");
+                }
+            }
+        });
+        st
     }
 
     fn track_picked(&self, files: &[platform::PickedFile]) {
@@ -474,7 +496,7 @@ impl ShareState {
         cfg.relay_token = s.relay_token.clone();
         cfg.auto_accept = false; // handled here (verified contacts only)
         let mut warning = None;
-        wzp_client::relay_auth::set_tokens(&[], None);
+        register_relay(&[], s);
         if !s.relay_addr.is_empty() {
             let lookup = tokio::time::timeout(
                 Duration::from_secs(5),
@@ -486,7 +508,7 @@ impl ShareState {
                     let addrs: Vec<_> = addrs.collect();
                     // Calls to this relay authenticate with the same token
                     // (scoped to these addresses only).
-                    wzp_client::relay_auth::set_tokens(&addrs, s.relay_token.as_deref());
+                    register_relay(&addrs, s);
                     cfg.relay = addrs
                         .iter()
                         .find(|a| a.is_ipv4())
@@ -1021,8 +1043,8 @@ pub async fn refresh_relay_tokens(app: &tauri::AppHandle) {
         return;
     };
     let s = state.settings();
-    if s.relay_addr.is_empty() || s.relay_token.is_none() {
-        wzp_client::relay_auth::set_tokens(&[], None);
+    if s.relay_addr.is_empty() {
+        register_relay(&[], &s);
         return;
     }
     let lookup = tokio::time::timeout(
@@ -1032,8 +1054,37 @@ pub async fn refresh_relay_tokens(app: &tauri::AppHandle) {
     .await;
     if let Ok(Ok(addrs)) = lookup {
         let addrs: Vec<_> = addrs.collect();
-        wzp_client::relay_auth::set_tokens(&addrs, s.relay_token.as_deref());
+        register_relay(&addrs, &s);
     }
+}
+
+/// Token and expected identity for exactly these relay addresses.
+fn register_relay(addrs: &[std::net::SocketAddr], s: &Settings) {
+    wzp_transport::relay_pin::set_pins(addrs, s.relay_fingerprint.as_deref());
+    wzp_client::relay_auth::set_tokens(addrs, s.relay_token.as_deref());
+}
+
+/// Resolve a relay `host:port` (name or IP). IPv4 is preferred because the
+/// call endpoints bind an IPv4 socket.
+pub async fn resolve_relay(relay: &str) -> Result<std::net::SocketAddr, String> {
+    let relay = relay.trim();
+    if let Ok(a) = relay.parse() {
+        return Ok(a);
+    }
+    let addrs: Vec<_> = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host(relay.to_string()),
+    )
+    .await
+    .map_err(|_| format!("relay {relay}: DNS timeout"))?
+    .map_err(|e| format!("relay {relay}: {e}"))?
+    .collect();
+    addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or(addrs.first())
+        .copied()
+        .ok_or_else(|| format!("relay {relay} did not resolve"))
 }
 
 #[tauri::command]
@@ -1145,6 +1196,7 @@ mod tests {
             display_name: "alice".into(),
             relay_addr: "relay.example.org:4433".into(),
             relay_token: Some("s3cret-token-value".into()),
+            relay_fingerprint: Some("aa:bb".into()),
             iroh_relay: IrohRelay::Custom {
                 url: "https://iroh.example.org".into(),
             },
@@ -1284,5 +1336,42 @@ mod tests {
         // A failed update changes nothing.
         assert_eq!(s.iroh_relay, IrohRelay::N0);
         assert_eq!(s.relay_addr, "[2001:db8::1]:4433");
+    }
+
+    #[test]
+    fn relay_fingerprint_is_reset_only_when_the_relay_changes() {
+        let mut s = Settings {
+            relay_addr: "relay.example:4433".into(),
+            relay_token: Some("t".into()),
+            relay_fingerprint: Some("aa:bb".into()),
+            ..Default::default()
+        };
+        // Saving the form without touching the relay keeps the pin.
+        let same = SettingsUpdate {
+            relay_addr: Some("relay.example:4433".into()),
+            display_name: Some("Nick".into()),
+            ..Default::default()
+        };
+        assert!(!s.apply(same).unwrap());
+        assert_eq!(s.relay_fingerprint.as_deref(), Some("aa:bb"));
+        // Re-entering the token trusts the relay anew.
+        let mut t = s.clone();
+        let tok = SettingsUpdate { relay_token: Some("t".into()), ..Default::default() };
+        assert!(t.apply(tok).unwrap());
+        assert_eq!(t.relay_fingerprint, None);
+        // So does a new address.
+        let addr = SettingsUpdate { relay_addr: Some("other:4433".into()), ..Default::default() };
+        assert!(s.apply(addr).unwrap());
+        assert_eq!(s.relay_fingerprint, None);
+    }
+
+    #[tokio::test]
+    async fn relay_names_resolve_to_ipv4() {
+        assert_eq!(
+            resolve_relay(" 192.0.2.1:4433 ").await.unwrap(),
+            "192.0.2.1:4433".parse().unwrap()
+        );
+        assert!(resolve_relay("localhost:4433").await.unwrap().is_ipv4());
+        assert!(resolve_relay("no-port").await.is_err());
     }
 }

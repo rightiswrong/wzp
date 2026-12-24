@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -63,9 +65,28 @@ class WzpAndroidPlugin(private val activity: Activity) : Plugin(activity) {
 
   private val io = Executors.newCachedThreadPool()
   private val main = Handler(Looper.getMainLooper())
+  private var multicastLock: WifiManager.MulticastLock? = null
+
+  /**
+   * Lets mDNS packets reach the app (contacts on the same LAN). Held for the
+   * life of the plugin, i.e. while the app process runs.
+   */
+  private fun acquireMulticastLock() {
+    if (multicastLock != null) return
+    try {
+      val wifi = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+      multicastLock = wifi?.createMulticastLock("wzp-mdns")?.apply {
+        setReferenceCounted(false)
+        acquire()
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "no multicast lock, LAN discovery is limited: ${e.message}")
+    }
+  }
 
   override fun load(webView: WebView) {
     super.load(webView)
+    acquireMulticastLock()
     ShareInbox.listener = { files -> trigger("shared", filesResponse(files)) }
     // Cold-start share intents are handled by MainActivity.onCreate; this is
     // a no-op if it already ran for this Intent.

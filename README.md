@@ -1,6 +1,6 @@
 # WarzonePhone
 
-Custom lossy VoIP protocol built in Rust. E2E encrypted, FEC-protected, adaptive quality, designed for hostile network conditions.
+Custom lossy VoIP protocol built in Rust. FEC-protected, adaptive quality, designed for hostile network conditions. Files are end-to-end encrypted; calls are encrypted in transit (see [Encryption](#encryption)).
 
 This fork adds **end-to-end encrypted file sharing** (up to 10 GiB per file) to the WarzonePhone app on Android, Linux (x64 + arm64), Windows and macOS:
 
@@ -9,6 +9,16 @@ This fork adds **end-to-end encrypted file sharing** (up to 10 GiB per file) to 
 - **Resumable and verified**: every chunk is BLAKE3-checked on arrival; interrupted transfers resume.
 
 Downloads: see [Releases](../../releases) and [docs/INSTALL.md](docs/INSTALL.md) (builds are unsigned). Using it: [docs/USER_GUIDE.md](docs/USER_GUIDE.md#sending-files). Running a relay: [docs/ADMINISTRATION.md](docs/ADMINISTRATION.md). Protocol: [docs/FILE-TRANSFER.md](docs/FILE-TRANSFER.md), [docs/SHARE.md](docs/SHARE.md), [docs/IROH.md](docs/IROH.md).
+
+## Encryption
+
+| Traffic | Who can read it |
+|---|---|
+| Files (direct or relayed) | Only the two contacts. The relay sees ciphertext. |
+| Calls over a direct connection | The two devices (QUIC/TLS between them; the peer's certificate is not checked against their identity yet). |
+| Calls and rooms through a relay | The two or more callers **and the relay**. Each hop is encrypted with QUIC/TLS, but the relay forwards unencrypted media. Use a relay you trust, i.e. your own. |
+
+End-to-end encryption for relayed calls needs a shared group key between the participants and is not implemented yet. The app remembers a relay's identity the first time it connects and refuses to send it your access token if that identity changes.
 
 ## Quick Start
 
@@ -46,7 +56,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system architectur
 
 - **3 quality tiers**: Opus 24k (28.8 kbps) / Opus 6k (9 kbps) / Codec2 1200 (2.4 kbps)
 - **RaptorQ FEC**: Recovers from 20-100% packet loss depending on tier
-- **E2E encryption**: ChaCha20-Poly1305 with X25519 key exchange
+- **Encryption**: end-to-end for files, in transit for calls (see [Encryption](#encryption))
 - **Adaptive jitter buffer**: EMA-based playout delay tracking
 - **Silence suppression**: VAD + comfort noise (~50% bandwidth savings)
 - **ML noise removal**: RNNoise (nnnoiseless pure Rust port)

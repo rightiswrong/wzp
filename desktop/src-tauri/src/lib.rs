@@ -660,7 +660,7 @@ fn get_call_debug_logs() -> bool {
 /// Ping a relay to check if it's online, measure RTT, and get server identity.
 #[tauri::command]
 async fn ping_relay(relay: String) -> Result<PingResult, String> {
-    let addr: std::net::SocketAddr = relay.parse().map_err(|e| format!("bad address: {e}"))?;
+    let addr = share::resolve_relay(&relay).await?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let bind: std::net::SocketAddr = "[::]:0".parse().unwrap();
     let endpoint = wzp_transport::create_endpoint(bind, None).map_err(|e| format!("{e}"))?;
@@ -879,7 +879,10 @@ async fn connect(
     };
     let peer_addr_parsed: Option<std::net::SocketAddr> =
         peer_direct_addr.as_deref().and_then(|s| s.parse().ok());
-    let relay_addr_parsed: Option<std::net::SocketAddr> = relay.parse().ok();
+    // Names are resolved here once; everything below works on the address.
+    let relay_sockaddr = share::resolve_relay(&relay).await?;
+    let relay = relay_sockaddr.to_string();
+    let relay_addr_parsed = Some(relay_sockaddr);
     let role = wzp_client::reflect::determine_role(
         own_reflex_addr.as_deref(),
         peer_direct_addr.as_deref(),
@@ -1768,7 +1771,7 @@ fn do_register_signal(
             "register_signal:start",
             serde_json::json!({ "relay": relay }),
         );
-        let addr: std::net::SocketAddr = relay.parse().map_err(|e| format!("bad address: {e}"))?;
+        let addr = share::resolve_relay(&relay).await?;
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         // Load or create seed automatically — no need to "connect to a room first"
@@ -1973,6 +1976,15 @@ fn do_register_signal(
                         peer_mapped_addr,
                         ..
                     })) => {
+                        // The relay can only guess its own address (wrong
+                        // behind NAT, in Docker, on a phone hotspot). We are
+                        // already connected to it, so use that address; it
+                        // is also the one our access token is scoped to.
+                        let advertised = relay_addr;
+                        let relay_addr = transport.remote_address().to_string();
+                        if advertised != relay_addr {
+                            tracing::debug!(%advertised, %relay_addr, "CallSetup: using connected relay address");
+                        }
                         // Phase 3: peer_direct_addr carries the OTHER party's
                         // reflex addr. Phase 5.5: peer_local_addrs carries
                         // their LAN host candidates (usable for same-LAN
@@ -3201,10 +3213,7 @@ async fn detect_nat_type(
 ) -> Result<serde_json::Value, String> {
     let mut parsed = Vec::with_capacity(relays.len());
     for r in relays {
-        let addr: std::net::SocketAddr = r
-            .address
-            .parse()
-            .map_err(|e| format!("bad relay address {:?}: {e}", r.address))?;
+        let addr = share::resolve_relay(&r.address).await?;
         parsed.push((r.name, addr));
     }
 
@@ -3255,10 +3264,7 @@ async fn run_netcheck(
 ) -> Result<serde_json::Value, String> {
     let mut relay_addrs = Vec::with_capacity(relays.len());
     for r in relays {
-        let addr: std::net::SocketAddr = r
-            .address
-            .parse()
-            .map_err(|e| format!("bad relay address {:?}: {e}", r.address))?;
+        let addr = share::resolve_relay(&r.address).await?;
         relay_addrs.push((r.name, addr));
     }
 

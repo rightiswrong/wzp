@@ -20,6 +20,7 @@ pub mod connection;
 pub mod datagram;
 pub mod path_monitor;
 pub mod quic;
+pub mod relay_pin;
 pub mod reliable;
 
 pub use config::{

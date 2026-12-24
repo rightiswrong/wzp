@@ -40,6 +40,9 @@ jobs:
     - name: Run tests
       run: cargo test --release --locked -p wzp-proto -p wzp-codec -p wzp-fec -p wzp-crypto -p wzp-transport -p wzp-relay -p wzp-client -p wzp-web -p wzp-iroh -p wzp-files -p wzp-share --lib
 
+    - name: Integration tests (relay, client, transport)
+      run: cargo test --release --locked -p wzp-relay -p wzp-client -p wzp-transport --test '*'
+
     - name: Package
       run: |
         mkdir -p dist

@@ -158,6 +158,13 @@ Generate tokens with e.g. `openssl rand -hex 24`. Clients pass it with
 `wzp-client --token <t>` (calls) or `wzp-client send-file --relay-token <t>`
 / `WZP_RELAY_TOKEN=<t>` (files).
 
+### Relay identity
+
+Clients remember the relay's certificate fingerprint on first use and refuse
+to send their token if it changes. The certificate is derived from the relay
+identity file, so back that file up. After a reinstall with a new identity,
+users must enter the token again in the app's Settings.
+
 ### Room tickets (file recipients without a token)
 
 A file recipient usually has no relay token. The sender (who has one) asks

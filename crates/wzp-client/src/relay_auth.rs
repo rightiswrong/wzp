@@ -49,12 +49,14 @@ pub fn token_for(addr: SocketAddr) -> Option<String> {
         .cloned()
 }
 
-/// Send the registered token (if any) as the connection's first signal.
-/// A no-op for relays without a registered token (open relays).
-pub async fn authenticate<T: MediaTransport + ?Sized>(
-    transport: &T,
+/// Check the relay's identity ([`wzp_transport::relay_pin`]), then send the
+/// registered token (if any) as the connection's first signal. Without a
+/// registered token (open relays) nothing is sent.
+pub async fn authenticate(
+    transport: &wzp_transport::QuinnTransport,
     relay: SocketAddr,
 ) -> Result<(), wzp_proto::TransportError> {
+    wzp_transport::relay_pin::check(transport.connection(), relay)?;
     if let Some(token) = token_for(relay) {
         transport
             .send_signal(&SignalMessage::AuthToken {

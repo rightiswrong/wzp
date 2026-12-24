@@ -91,13 +91,14 @@ fn build_server_config(
     (server_config, cert_der.to_vec())
 }
 
-/// Create a client configuration that trusts any certificate (for testing).
+/// Create a client configuration that accepts self-signed certificates (the
+/// server must prove it owns the key; see [`crate::relay_pin`] for identity).
 ///
 /// Uses the same VoIP-tuned transport parameters as the server.
 pub fn client_config() -> quinn::ClientConfig {
     let mut client_crypto = rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
+        .with_custom_certificate_verifier(Arc::new(SelfSignedVerifier::new()))
         .with_no_client_auth();
     client_crypto.alpn_protocols = vec![b"wzp".to_vec()];
 
@@ -164,11 +165,20 @@ fn transport_config() -> quinn::TransportConfig {
     config
 }
 
-/// Certificate verifier that accepts any server certificate (testing only).
+/// Accepts any self-signed certificate, but does verify the TLS handshake
+/// signature, i.e. that the server owns the certificate's private key.
+/// *Which* certificate is acceptable is decided by the caller afterwards:
+/// [`crate::relay_pin`] for relays, the wzp-files handshake for file peers.
 #[derive(Debug)]
-struct SkipServerVerification;
+struct SelfSignedVerifier(rustls::crypto::WebPkiSupportedAlgorithms);
 
-impl rustls::client::danger::ServerCertVerifier for SkipServerVerification {
+impl SelfSignedVerifier {
+    fn new() -> Self {
+        Self(rustls::crypto::ring::default_provider().signature_verification_algorithms)
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for SelfSignedVerifier {
     fn verify_server_cert(
         &self,
         _end_entity: &rustls::pki_types::CertificateDer<'_>,
@@ -182,35 +192,24 @@ impl rustls::client::danger::ServerCertVerifier for SkipServerVerification {
 
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0)
     }
 
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0)
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        // Support the schemes that rustls typically uses
-        vec![
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-            rustls::SignatureScheme::ED25519,
-            rustls::SignatureScheme::RSA_PSS_SHA256,
-            rustls::SignatureScheme::RSA_PSS_SHA384,
-            rustls::SignatureScheme::RSA_PSS_SHA512,
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA384,
-            rustls::SignatureScheme::RSA_PKCS1_SHA512,
-        ]
+        self.0.supported_schemes()
     }
 }
 
