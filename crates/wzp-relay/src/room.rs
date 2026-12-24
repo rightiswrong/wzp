@@ -451,6 +451,40 @@ pub async fn broadcast_signal(senders: &[ParticipantSender], msg: &wzp_proto::Si
     }
 }
 
+/// Broadcast a `RoomUpdate` so that everyone ends up with the current state.
+///
+/// Updates are computed under the room lock but sent outside it, so when two
+/// people join (or one joins while another leaves) at the same moment, the
+/// older update can arrive last and a client would believe it is alone.
+/// After sending, compare with the room and send again if it has moved on.
+pub async fn broadcast_room_update(
+    room_mgr: &RoomManager,
+    room_name: &str,
+    update: wzp_proto::SignalMessage,
+    senders: Vec<ParticipantSender>,
+) {
+    fn people(m: &wzp_proto::SignalMessage) -> Vec<(&str, Option<&str>)> {
+        match m {
+            wzp_proto::SignalMessage::RoomUpdate { participants, .. } => participants
+                .iter()
+                .map(|p| (p.fingerprint.as_str(), p.alias.as_deref()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+    let (mut sent, mut to) = (update, senders);
+    for _ in 0..8 {
+        broadcast_signal(&to, &sent).await;
+        let Some((now, senders)) = room_mgr.current_update(room_name) else {
+            return;
+        };
+        if people(&now) == people(&sent) {
+            return;
+        }
+        (sent, to) = (now, senders);
+    }
+}
+
 /// A participant in a room.
 struct Participant {
     id: ParticipantId,
@@ -796,6 +830,21 @@ impl RoomManager {
             .unwrap_or_default()
     }
 
+    /// The room's present `RoomUpdate` and everyone to send it to.
+    fn current_update(
+        &self,
+        room_name: &str,
+    ) -> Option<(wzp_proto::SignalMessage, Vec<ParticipantSender>)> {
+        let arc = self.rooms.get(room_name)?;
+        let room = arc.read().unwrap();
+        let update = wzp_proto::SignalMessage::RoomUpdate {
+            version: default_signal_version(),
+            count: room.len() as u32,
+            participants: room.participant_list(),
+        };
+        Some((update, room.all_senders()))
+    }
+
     /// Leave a room. Returns (room_update_msg, remaining_senders) for broadcasting, or None if room is now empty.
     pub fn leave(
         &self,
@@ -811,7 +860,14 @@ impl RoomManager {
                 if room.is_empty() {
                     drop(room); // release room lock
                     drop(arc); // release DashMap guard
-                    self.rooms.remove(room_name);
+                    // Someone may have joined since we released the locks.
+                    if self
+                        .rooms
+                        .remove_if(room_name, |_, r| r.read().unwrap().is_empty())
+                        .is_none()
+                    {
+                        return None;
+                    }
                     self.clear_room_state(room_name);
                     let _ = self.event_tx.send(RoomEvent::LocalLeave {
                         room: room_name.to_string(),
@@ -1657,7 +1713,7 @@ async fn run_participant_plain(
                 tap.log_signal(&room_name, &update);
             }
         }
-        broadcast_signal(&senders, &update).await;
+        broadcast_room_update(&room_mgr, &room_name, update, senders).await;
     } else if let Some(ref tap) = debug_tap {
         if tap.matches(&room_name) {
             tap.log_event(
@@ -1998,7 +2054,7 @@ async fn run_participant_trunked(
     }
 
     if let Some((update, senders)) = room_mgr.leave(&room_name, participant_id) {
-        broadcast_signal(&senders, &update).await;
+        broadcast_room_update(&room_mgr, &room_name, update, senders).await;
     }
 }
 
@@ -2018,6 +2074,46 @@ fn parse_session_id_bytes(session_id: &str) -> [u8; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two people join at once and the older "1 person" update is sent last:
+    /// the first one must still learn that there are two.
+    #[tokio::test]
+    async fn stale_room_update_is_followed_by_the_current_one() {
+        use wzp_proto::{MediaTransport, SignalMessage};
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let any: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let (cfg, _) = wzp_transport::server_config();
+        let server = wzp_transport::create_endpoint(any, Some(cfg)).unwrap();
+        let client = wzp_transport::create_endpoint(any, None).unwrap();
+        let (srv, cli) = tokio::join!(
+            wzp_transport::accept(&server),
+            wzp_transport::connect(
+                &client,
+                server.local_addr().unwrap(),
+                "x",
+                wzp_transport::client_config()
+            )
+        );
+        let relay_side = Arc::new(wzp_transport::QuinnTransport::new(srv.unwrap()));
+        let alice = wzp_transport::QuinnTransport::new(cli.unwrap());
+
+        let mgr = RoomManager::new();
+        let (_, stale, to, _) = mgr
+            .join("r", any, ParticipantSender::Quic(relay_side), Some("alice"), None)
+            .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        mgr.join("r", any, ParticipantSender::WebSocket(tx), Some("bob"), None)
+            .unwrap();
+        broadcast_room_update(&mgr, "r", stale, to).await;
+
+        let mut last = 0;
+        while let Ok(Ok(Some(SignalMessage::RoomUpdate { count, .. }))) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), alice.recv_signal()).await
+        {
+            last = count;
+        }
+        assert_eq!(last, 2);
+    }
 
     #[test]
     fn room_join_leave() {

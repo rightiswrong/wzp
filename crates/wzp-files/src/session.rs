@@ -488,8 +488,17 @@ pub async fn connect_via_relay_with(
                 let _ = present_tx.send(false);
                 break;
             }
-            let c = *crx.borrow();
-            let _ = present_tx.send(c >= 2);
+            // Relays before 1.1.2 can deliver "2 people", then a stale "1".
+            // Only believe the peer is gone if that lasts.
+            if *crx.borrow_and_update() < 2
+                && tokio::time::timeout(Duration::from_secs(1), crx.wait_for(|c| *c >= 2))
+                    .await
+                    .is_err()
+            {
+                let _ = present_tx.send(false);
+            } else {
+                let _ = present_tx.send(true);
+            }
         }
     });
 
