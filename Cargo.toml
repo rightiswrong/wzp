@@ -15,6 +15,7 @@ members = [
     "crates/wzp-video",
     "crates/wzp-iroh",
     "crates/wzp-share",
+    "crates/wzp-lan-server",
     "desktop/src-tauri",
 ]
 
@@ -68,6 +69,7 @@ wzp-crypto = { path = "crates/wzp-crypto" }
 wzp-transport = { path = "crates/wzp-transport" }
 wzp-client = { path = "crates/wzp-client" }
 wzp-files = { path = "crates/wzp-files" }
+wzp-relay = { path = "crates/wzp-relay" }
 wzp-iroh = { path = "crates/wzp-iroh" }
 
 # Fast dev profile: optimized but with debug info and incremental compilation.

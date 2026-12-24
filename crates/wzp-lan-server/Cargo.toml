@@ -1,0 +1,33 @@
+[package]
+name = "wzp-lan-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The WZP relay as an embeddable LAN server, with JNI bindings for the Android server app"
+
+[lib]
+name = "wzp_lan_server"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wzp-relay = { workspace = true }
+wzp-transport = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = "1"
+anyhow = "1"
+rand = { workspace = true }
+if-addrs = "0.13"
+qrcodegen = "1.8"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+wzp-client = { workspace = true }
+wzp-files = { workspace = true }
+wzp-proto = { workspace = true }

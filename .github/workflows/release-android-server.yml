@@ -1,0 +1,145 @@
+name: Release Android Server
+
+# Builds server-android/ (the relay as an Android app, docs/LAN-SERVER.md):
+# crates/wzp-lan-server as a native library, wrapped by a small Java app.
+# Signed like the main app: release keystore from the ANDROID_KEYSTORE_*
+# secrets if set, otherwise a throwaway key.
+
+on:
+  push:
+    tags: ['v*']
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'desktop/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-android-server-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  NDK_VERSION: 26.1.10909125
+  SDK_PLATFORM: android-36
+  BUILD_TOOLS: 35.0.0
+  ANDROID_MIN_API: 26
+
+jobs:
+  server-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Install Android SDK packages + NDK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;$SDK_PLATFORM" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION" "platform-tools" > /dev/null
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -d "$NDK"
+          {
+            echo "ANDROID_NDK_HOME=$NDK"
+            echo "ANDROID_NDK_ROOT=$NDK"
+            echo "ANDROID_NDK=$NDK"
+            echo "NDK_HOME=$NDK"
+          } >> "$GITHUB_ENV"
+
+      # Port of the Dockerfile's linker shim: tauri-cli may hard-code the
+      # API-24 clang wrapper as linker; API-24 libc.a pulls bionic's static
+      # pthread_create into our cdylib (crash at __init_tcb+4 when dlopen'd).
+      # Redirect the ${abi}24-clang wrappers to their API-26 equivalents.
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-server
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      # armv7 too: spare phones are often old 32-bit ones.
+      - name: Build native library
+        run: |
+          JNI=server-android/app/src/main/jniLibs
+          cargo ndk -t arm64-v8a -t armeabi-v7a -P "$ANDROID_MIN_API" -o "$JNI" build --release --locked -p wzp-lan-server --lib
+          ls -lh "$JNI"/*
+          test -f "$JNI/arm64-v8a/libwzp_lan_server.so"
+          test -f "$JNI/armeabi-v7a/libwzp_lan_server.so"
+
+      - name: Build APK
+        working-directory: server-android
+        run: gradle --no-daemon assembleRelease
+
+      - name: Sign
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS="$RUNNER_TEMP/signing.jks"
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "$KS_B64" | base64 -d > "$KS"
+            KEY_PASS="${KEY_PASS:-$KS_PASS}"
+          else
+            echo "::warning title=Server APK signed with a THROWAWAY key::ANDROID_KEYSTORE_* secrets are not set; this APK cannot be updated by later builds."
+            KS_PASS=android; KEY_PASS=android; KEY_ALIAS=wzp-throwaway
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=WarzonePhone throwaway CI key" > /dev/null 2>&1
+          fi
+          export KS_PASS KEY_PASS
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          BT="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          OUT="dist/WarzonePhoneServer_${VERSION}_android.apk"
+          mkdir -p dist
+          "$BT/zipalign" -P 16 -f 4 server-android/app/build/outputs/apk/release/app-release-unsigned.apk "$OUT"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --ks-key-alias "$KEY_ALIAS" \
+            --key-pass env:KEY_PASS --v4-signing-enabled false "$OUT"
+          rm -f "$KS"
+          "$BT/apksigner" verify --print-certs "$OUT" | grep -E 'Signer #1 certificate (DN|SHA-256)'
+          "$BT/aapt2" dump badging "$OUT" | grep -E "^package|^sdkVersion|^targetSdkVersion|^native-code|^application:"
+          # The JNI names must match com.wzp.server.Native.
+          unzip -q -o "$OUT" 'lib/arm64-v8a/*' -d "$RUNNER_TEMP/apk"
+          for f in start status stop resetToken qr; do
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D "$RUNNER_TEMP/apk/lib/arm64-v8a/libwzp_lan_server.so" \
+              | grep -q " T Java_com_wzp_server_Native_$f$" || { echo "::error::missing JNI symbol $f"; exit 1; }
+          done
+          (cd dist && sha256sum *.apk > SHA256SUMS-android-server.txt)
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: wzp-android-server
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3 4 5; do
+            gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "WarzonePhone $GITHUB_REF_NAME" --generate-notes || true
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber && break
+            sleep $((i*10))
+          done

@@ -8,6 +8,8 @@ This fork adds **end-to-end encrypted file sharing** (up to 10 GiB per file) to 
 - **Direct first, relay fallback**: files go peer-to-peer when possible, otherwise through your own token-protected WZP relay (it only ever sees ciphertext). Recipients join with a one-transfer ticket, never your relay token.
 - **Resumable and verified**: every chunk is BLAKE3-checked on arrival; interrupted transfers resume.
 
+No server to rent? The **[Android server app](docs/LAN-SERVER.md)** turns a spare phone (Android 8+) into a relay for the local network.
+
 Downloads: see [Releases](../../releases) and [docs/INSTALL.md](docs/INSTALL.md) (builds are unsigned). Using it: [docs/USER_GUIDE.md](docs/USER_GUIDE.md#sending-files). Running a relay: [docs/ADMINISTRATION.md](docs/ADMINISTRATION.md). Protocol: [docs/FILE-TRANSFER.md](docs/FILE-TRANSFER.md), [docs/SHARE.md](docs/SHARE.md), [docs/IROH.md](docs/IROH.md).
 
 ## Encryption

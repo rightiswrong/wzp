@@ -8,7 +8,6 @@ description = "WarzonePhone relay daemon — ties codec, FEC, crypto, and transp
 
 [dependencies]
 wzp-proto = { workspace = true }
-wzp-codec = { workspace = true }
 wzp-fec = { workspace = true }
 wzp-crypto = { workspace = true }
 wzp-transport = { workspace = true }
@@ -21,7 +20,8 @@ serde = { workspace = true }
 toml = "0.8"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-reqwest = { version = "0.12", features = ["json"] }
+# rustls, not OpenSSL: the relay is also cross-compiled for Android.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "rustls-tls-native-roots", "charset", "http2"] }
 serde_json = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 quinn = { workspace = true }

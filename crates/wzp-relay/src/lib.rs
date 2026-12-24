@@ -25,6 +25,7 @@ pub mod relay_link;
 pub mod response_policy;
 pub mod room;
 pub mod route;
+pub mod server;
 pub mod session_mgr;
 pub mod signal_hub;
 pub mod trunk;

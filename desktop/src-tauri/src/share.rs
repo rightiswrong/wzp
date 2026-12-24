@@ -148,6 +148,45 @@ fn validate_relay_addr(s: &str) -> Result<(), String> {
     }
 }
 
+struct PairingLink {
+    addr: String,
+    token: String,
+    fingerprint: Option<String>,
+}
+
+/// `wzprelay://host:port/?token=…&fp=…` as shown by the LAN server app
+/// (crates/wzp-lan-server). `None` if `s` is not a pairing link.
+fn parse_pairing_link(s: &str) -> Option<Result<PairingLink, String>> {
+    let rest = s.trim().strip_prefix("wzprelay://")?;
+    let parse = || {
+        let (addr, query) = rest.split_once('?')?;
+        let addr = addr.trim_end_matches('/').to_string();
+        let get = |key: &str| {
+            query
+                .split('&')
+                .filter_map(|kv| kv.split_once('='))
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        };
+        let token = get("token").filter(|t| !t.is_empty())?;
+        let fingerprint = match get("fp") {
+            None => None,
+            Some(fp) if fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit()) => Some(
+                fp.to_ascii_lowercase()
+                    .as_bytes()
+                    .chunks(2)
+                    .map(|c| std::str::from_utf8(c).unwrap())
+                    .collect::<Vec<_>>()
+                    .join(":"),
+            ),
+            Some(_) => return None,
+        };
+        validate_relay_addr(&addr).ok()?;
+        (!addr.is_empty()).then_some(PairingLink { addr, token, fingerprint })
+    };
+    Some(parse().ok_or_else(|| "this pairing link is incomplete; copy it again".to_string()))
+}
+
 fn validate_iroh_relay(r: &IrohRelay) -> Result<(), String> {
     if let IrohRelay::Custom { url } = r {
         let ok = (url.starts_with("https://") || url.starts_with("http://"))
@@ -186,6 +225,15 @@ impl Settings {
     /// Apply an update. Returns whether the node must restart.
     pub fn apply(&mut self, u: SettingsUpdate) -> Result<bool, String> {
         let mut next = self.clone();
+        let mut u = u;
+        let mut paired_fp = None;
+        if let Some(link) = u.relay_addr.as_deref().and_then(parse_pairing_link) {
+            let link = link?;
+            u.relay_addr = Some(link.addr);
+            u.relay_token = Some(link.token);
+            u.clear_relay_token = false;
+            paired_fp = link.fingerprint;
+        }
         if let Some(n) = u.display_name {
             let n = n.trim().to_string();
             if n.len() > 64 {
@@ -210,6 +258,9 @@ impl Settings {
                 next.relay_token = Some(t);
                 next.relay_fingerprint = None;
             }
+        }
+        if paired_fp.is_some() {
+            next.relay_fingerprint = paired_fp;
         }
         if let Some(r) = u.iroh_relay {
             let r = match r {
@@ -1373,5 +1424,22 @@ mod tests {
         );
         assert!(resolve_relay("localhost:4433").await.unwrap().is_ipv4());
         assert!(resolve_relay("no-port").await.is_err());
+    }
+
+    #[test]
+    fn pairing_link_sets_address_token_and_identity() {
+        let fp = "ab".repeat(32);
+        let mut s = with_token();
+        let up = |l: String| SettingsUpdate { relay_addr: Some(l), ..Default::default() };
+        let link = format!(" wzprelay://192.168.1.20:4433/?token=abc234&fp={fp} ");
+        assert!(s.apply(up(link)).unwrap());
+        assert_eq!(s.relay_addr, "192.168.1.20:4433");
+        assert_eq!(s.relay_token.as_deref(), Some("abc234"));
+        assert_eq!(s.relay_fingerprint.unwrap(), vec!["ab"; 32].join(":"));
+        for bad in ["wzprelay://1.2.3.4:4433/", "wzprelay://1.2.3.4:4433/?token=", "wzprelay://1.2.3.4:4433/?token=a&fp=zz", "wzprelay:///?token=a"] {
+            let mut s = with_token();
+            assert!(s.apply(up(bad.into())).is_err(), "{bad}");
+            assert_eq!(s, with_token(), "unchanged on error");
+        }
     }
 }

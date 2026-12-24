@@ -37,6 +37,7 @@ Settings → **Auto-accept files from verified contacts** skips the dialog for v
 ### Relay settings
 
 * **WZP relay** (`host:port`): the fallback for file bytes when a direct connection fails (NAT, different networks). Empty = direct only.
+* **Pairing link**: if the relay is the Android server app ([LAN-SERVER.md](LAN-SERVER.md)), paste its `wzprelay://…` link as the relay address and save. It fills in address, token and the server's identity.
 * **Relay access token**: required to use a token-protected WZP relay. It is stored only on this device (owner-only settings file) and is never shown again; the screen only says *Token set* / *No token*. Enter a new value to replace it, or **Clear token**. The receiver doesn't need a token: the sender's invite carries a short-lived ticket for one transfer room. Without a token, files go direct only.
 * **iroh relay** (contacts, presence and invites): *Public n0 relays* (default), *Custom relay* (`https://…`, your own `iroh-relay`), or *Off* (same LAN / direct only).
 

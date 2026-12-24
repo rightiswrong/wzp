@@ -1,0 +1,28 @@
+plugins {
+    id "com.android.application"
+}
+
+// One version for the whole project: the workspace Cargo.toml.
+def cargo = file("../../Cargo.toml").text
+def ver = (cargo =~ /(?m)^version = "(\d+)\.(\d+)\.(\d+)"/)[0]
+
+android {
+    namespace "com.wzp.server"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.wzp.server"
+        minSdk 26           // Android 8.0
+        targetSdk 34
+        versionName "${ver[1]}.${ver[2]}.${ver[3]}"
+        versionCode ver[1].toInteger() * 10000 + ver[2].toInteger() * 100 + ver[3].toInteger()
+    }
+    buildTypes {
+        // Unsigned; the workflow signs with apksigner like the main app.
+        release { minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
