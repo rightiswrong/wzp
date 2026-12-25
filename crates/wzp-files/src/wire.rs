@@ -217,6 +217,12 @@ impl SealWriter {
         let _ = self.stream.finish();
     }
 
+    /// Finish and wait until the peer has acknowledged everything.
+    pub async fn finish_acked(&mut self) {
+        let _ = self.stream.finish();
+        let _ = self.stream.stopped().await;
+    }
+
     pub fn reset(&mut self, code: u32) {
         let _ = self.stream.reset(quinn::VarInt::from_u32(code));
     }
