@@ -125,7 +125,7 @@ async fn start_relay_full(
                     Ok(v) => v,
                     Err(_) => return,
                 };
-                room::broadcast_signal(&senders, &update).await;
+                room::broadcast_room_update(&rm, &room_name, update, senders).await;
                 let media = tokio::spawn(room::run_participant(
                     rm.clone(),
                     room_name.clone(),
@@ -157,7 +157,7 @@ async fn start_relay_full(
                 sig.abort();
                 splice.abort();
                 if let Some((update, senders)) = rm.leave(&room_name, pid) {
-                    room::broadcast_signal(&senders, &update).await;
+                    room::broadcast_room_update(&rm, &room_name, update, senders).await;
                 }
             });
         }

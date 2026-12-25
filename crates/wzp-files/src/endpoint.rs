@@ -170,6 +170,8 @@ impl IncomingOffer {
 // ── endpoint ────────────────────────────────────────────────────────────
 
 struct Inner {
+    /// Held while [`session_lost`] saves partial files.
+    losing: tokio::sync::Mutex<()>,
     cfg: FileConfig,
     conn: quinn::Connection,
     send_key: [u8; 32],
@@ -216,6 +218,7 @@ impl FileEndpoint {
         let (offers_tx, offers_rx) = mpsc::channel(cfg.max_pending_offers.max(1));
         let (closed, _) = watch::channel(false);
         let inner = Arc::new(Inner {
+            losing: Default::default(),
             cfg,
             conn: session.conn.clone(),
             send_key: session.send_key,
@@ -468,13 +471,17 @@ impl FileEndpoint {
     }
 
     /// Close the session gracefully.
+    ///
+    /// quinn holds back CONNECTION_CLOSE while the connection is congestion
+    /// limited and still has data queued, and then never sends it, so the
+    /// other side would only find out through its idle timeout. Therefore
+    /// first drop the queued file data and end the control stream, and wait
+    /// (briefly) until the peer has that.
     pub async fn close(&self) {
-        {
-            let mut ctl = self.inner.ctl.lock().await;
-            ctl.finish();
-        }
+        session_lost(&self.inner, "session closed").await;
+        let ended = async { self.inner.ctl.lock().await.finish_acked().await };
+        let _ = tokio::time::timeout(Duration::from_secs(2), ended).await;
         self.session.close().await;
-        let _ = self.inner.closed.send_replace(true);
     }
 }
 
@@ -612,6 +619,10 @@ fn cancel_local(inner: &Inner, id: TransferId, by_peer: bool) {
 
 async fn session_lost(inner: &Arc<Inner>, why: &str) {
     let _ = inner.closed.send_replace(true);
+    // Several tasks notice a lost session. Let the first one finish saving
+    // before anyone reports the transfer as failed, or an immediate retry
+    // would not see the saved progress.
+    let _guard = inner.losing.lock().await;
     let outs: Vec<TransferId> = inner.out.lock().unwrap().keys().copied().collect();
     for id in outs {
         finish(inner, id, Outcome::Failed(why.to_string()));
@@ -1208,7 +1219,15 @@ async fn send_worker(inner: Arc<Inner>, og: Arc<Outgoing>) {
             frame.clear();
             frame.push(DATA_CHUNK_BYTES);
             frame.extend_from_slice(piece);
-            if w.send(&frame).await.is_err() {
+            let sent = tokio::select! {
+                r = w.send(&frame) => r,
+                // Don't sit on a full stream when the transfer is over.
+                _ = stop.wait_for(|s| s.is_some()) => {
+                    w.reset(codes::CANCELLED);
+                    return;
+                }
+            };
+            if sent.is_err() {
                 og.push(idx);
                 return;
             }
